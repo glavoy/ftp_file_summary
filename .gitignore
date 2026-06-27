@@ -1,0 +1,11 @@
+# FTP credentials — never commit
+config.json
+
+# Generated reports and results store
+ftp_size_report.html
+ftp_large_files_report.html
+ftp_results.json
+
+# Python
+__pycache__/
+*.pyc

@@ -1,0 +1,13 @@
+{
+    "host": "ftp.example.com",
+    "port": 21,
+    "username": "YOUR_USERNAME",
+    "password": "YOUR_PASSWORD",
+    "use_tls": false,
+    "timeout": 60,
+    "passive_mode": true,
+    "use_recursive_list": true,
+    "report_file": "ftp_size_report.html",
+    "large_files_report": "ftp_large_files_report.html",
+    "data_file": "ftp_results.json"
+}
