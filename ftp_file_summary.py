@@ -16,6 +16,7 @@ subfolder at a time across multiple sessions and the reports keep building up.
 Credentials are read from config.json (see that file before running).
 """
 
+import argparse
 import json
 import os
 import sys
@@ -273,6 +274,28 @@ def fast_index(ftp, root):
     return files, True
 
 
+MAX_RECONNECT_ATTEMPTS = 3
+
+
+def _slow_walk_with_retry(session, path, large_files):
+    """Run the slow per-directory walk, reconnecting and retrying the whole
+    folder from scratch if the connection drops mid-walk. folder_size() can't
+    resume partway through, so on failure any large_files it already appended
+    for this folder are rolled back before retrying."""
+    for attempt in range(1, MAX_RECONNECT_ATTEMPTS + 1):
+        mark = len(large_files)
+        try:
+            return folder_size(session.ftp, path, large_files)
+        except (EOFError, OSError) as e:
+            del large_files[mark:]
+            if attempt == MAX_RECONNECT_ATTEMPTS:
+                raise
+            print(f"  ! connection dropped during slow walk ({e}); "
+                  f"reconnecting and retrying {path} "
+                  f"(attempt {attempt + 1}/{MAX_RECONNECT_ATTEMPTS})")
+            session.reconnect()
+
+
 def measure_folder(session, path, large_files, use_recursive=True):
     """Total size of everything under `path`. Returns (total_bytes, file_count).
 
@@ -287,7 +310,7 @@ def measure_folder(session, path, large_files, use_recursive=True):
             print(f"  ! connection dropped during recursive listing ({e}); "
                   f"reconnecting and using slow walk")
             session.reconnect()
-            return folder_size(session.ftp, path, large_files)
+            return _slow_walk_with_retry(session, path, large_files)
         if ok:
             total = 0
             for fpath, size in files:
@@ -296,7 +319,7 @@ def measure_folder(session, path, large_files, use_recursive=True):
                     large_files.append((fpath, size))
             return total, len(files)
     # Fallback: slow per-directory recursion (server doesn't support -R).
-    return folder_size(session.ftp, path, large_files)
+    return _slow_walk_with_retry(session, path, large_files)
 
 
 def path_exists(ftp, path):
@@ -486,7 +509,44 @@ def display_menu(subfolders, store):
     print("or 'q' to quit.")
 
 
+def measure_selected(session, subfolders, selected, store, cfg, report_file,
+                      large_files_report, data_file, use_recursive):
+    parent = IDRC_DATA_PARENT.rstrip("/")
+    for idx in selected:
+        name = subfolders[idx]
+        child = f"{parent}/{name}"
+        large_files = []
+        try:
+            total, count = measure_subfolder(session, name, large_files, use_recursive)
+        except (EOFError, OSError) as e:
+            print(f"  ! Giving up on {child} after repeated connection drops "
+                  f"({e}); leaving its previous result (if any) untouched.")
+            continue
+        store[child] = {
+            "bytes": total,
+            "files": count,
+            "large_files": large_files,
+            "measured_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        # Persist after each subfolder so progress is never lost.
+        save_store(data_file, store)
+        write_reports(store, report_file, large_files_report, cfg["host"])
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Measure FTP subfolder sizes and build HTML reports.")
+    parser.add_argument(
+        "--select",
+        metavar="SELECTION",
+        help="Non-interactive mode: measure this selection immediately and "
+             "exit instead of showing the menu (e.g. 'all', '3', '1,4,7', "
+             "'2-6'). Use this for cron/launchd/unattended runs.")
+    return parser.parse_args()
+
+
 def main():
+    args = parse_args()
     cfg = load_config(CONFIG_FILE)
     report_file = cfg.get("report_file", "ftp_size_report.html")
     large_files_report = cfg.get("large_files_report", "ftp_large_files_report.html")
@@ -526,33 +586,30 @@ def main():
 
         print(f"\nFound {len(subfolders)} subfolders under {IDRC_DATA_PARENT}.")
 
-        while True:
-            display_menu(subfolders, store)
-            choice = input("> ").strip().lower()
-            if choice in ("q", "quit", "exit"):
-                break
-            if not choice:
-                continue
-
-            selected = parse_selection(choice, len(subfolders))
+        if args.select:
+            selected = parse_selection(args.select, len(subfolders))
             if not selected:
-                print("  ! No valid selection. Try again.")
-                continue
+                sys.exit(f"ERROR: --select '{args.select}' matched no subfolders.")
+            measure_selected(session, subfolders, selected, store, cfg,
+                              report_file, large_files_report, data_file,
+                              use_recursive)
+        else:
+            while True:
+                display_menu(subfolders, store)
+                choice = input("> ").strip().lower()
+                if choice in ("q", "quit", "exit"):
+                    break
+                if not choice:
+                    continue
 
-            for idx in selected:
-                name = subfolders[idx]
-                child = f"{parent}/{name}"
-                large_files = []
-                total, count = measure_subfolder(session, name, large_files, use_recursive)
-                store[child] = {
-                    "bytes": total,
-                    "files": count,
-                    "large_files": large_files,
-                    "measured_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                }
-                # Persist after each subfolder so progress is never lost.
-                save_store(data_file, store)
-                write_reports(store, report_file, large_files_report, cfg["host"])
+                selected = parse_selection(choice, len(subfolders))
+                if not selected:
+                    print("  ! No valid selection. Try again.")
+                    continue
+
+                measure_selected(session, subfolders, selected, store, cfg,
+                                  report_file, large_files_report, data_file,
+                                  use_recursive)
     finally:
         session.quit()
 

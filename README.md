@@ -70,3 +70,77 @@ retries with a slower per-directory walk if the connection drops mid-listing).
 
 Open `report_file` and `large_files_report` (as configured in `config.json`)
 in a browser to view the results.
+
+## Non-interactive mode
+
+Pass `--select` to skip the menu and measure a selection immediately, then
+exit. Useful for cron/launchd or any unattended run:
+
+```bash
+python3 ftp_file_summary.py --select all
+python3 ftp_file_summary.py --select 1,4,7
+python3 ftp_file_summary.py --select 2-6
+```
+
+Accepts the same syntax as the interactive prompt (`all`, single numbers,
+comma lists, ranges, and combinations).
+
+## Running it on a daily schedule (macOS)
+
+A launchd agent can run `--select all` automatically once a day. Example
+`~/Library/LaunchAgents/com.glavoy.ftpfilesummary.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.glavoy.ftpfilesummary</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/python3</string>
+        <string>/Users/glavoy/apps/glavoy/ftp_file_summary/ftp_file_summary.py</string>
+        <string>--select</string>
+        <string>all</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/glavoy/apps/glavoy/ftp_file_summary</string>
+
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>6</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>/Users/glavoy/apps/glavoy/ftp_file_summary/ftp_file_summary.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/glavoy/apps/glavoy/ftp_file_summary/ftp_file_summary.log</string>
+
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>
+```
+
+Load/unload it with:
+
+```bash
+launchctl load ~/Library/LaunchAgents/com.glavoy.ftpfilesummary.plist
+launchctl unload ~/Library/LaunchAgents/com.glavoy.ftpfilesummary.plist
+```
+
+Check its status with `launchctl list | grep ftpfilesummary`, and check
+`ftp_file_summary.log` for output from the last run. This is already set up
+and running on this machine, at 6:00 AM daily.
+
+Note: a full `--select all` run re-measures every subfolder from scratch (it
+doesn't skip already-measured ones), so runtime depends entirely on how much
+data is on the server — deeply nested folders can take a long time over the
+slow per-directory fallback walk.
